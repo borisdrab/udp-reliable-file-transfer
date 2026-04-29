@@ -1,7 +1,7 @@
 CC = gcc
 CFLAGS = -Wall -Wextra -std=c17 -Iinclude
 
-SRC = src/main.c src/args.c src/client.c src/server.c
+SRC = src/main.c src/args.c src/client.c src/server.c src/packet.c src/socket_utils.c
 OBJ = $(SRC:.c=.o)
 
 TARGET = ipk-rdt
