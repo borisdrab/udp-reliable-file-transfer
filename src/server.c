@@ -33,6 +33,7 @@ int run_server(const ProgramArgs *args) {
         Packet response;
 
         if (!packet_init(&response, PKT_INIT_CONFIRM, packet.header.session_id, 0, 0, NULL, 0, 0)) {
+            close(socket_fd);
             return EXIT_FAILURE;
         }
 
@@ -40,7 +41,42 @@ int run_server(const ProgramArgs *args) {
             close(socket_fd);
             return EXIT_FAILURE;
         }
+
+        while (1) {
+            Packet data_packet;
+            sender_len = sizeof(sender_addr);
+
+            if (!receive_packet(socket_fd, &data_packet, &sender_addr, &sender_len)) {
+                close(socket_fd);
+                return EXIT_FAILURE;
+            }
+
+            fprintf(stderr, "Received packet: %s\n", packet_type_to_string((PacketType)data_packet.header.packet_type));
+
+            if (data_packet.header.packet_type == PKT_DATA) {
+                fwrite(data_packet.data, 1, data_packet.header.data_length, stdout);
+                fflush(stdout);
+            }
+
+            if (data_packet.header.packet_type == PKT_END) {
+                fprintf(stderr, "Received END, sending END_CONFIRM\n");
+
+                Packet response;
+                if (!packet_init(&response, PKT_END_CONFIRM, data_packet.header.session_id, 0, 0, NULL, 0, 0)) {
+                    close(socket_fd);
+                    return EXIT_FAILURE;
+                }
+
+                if (!send_packet(socket_fd, &response, (struct sockaddr *)&sender_addr, sender_len)) {
+                    close(socket_fd);
+                    return EXIT_FAILURE;
+                }
+
+                break;
+            }
+        }
     }
+
 
     close(socket_fd);
     return EXIT_SUCCESS;

@@ -3,6 +3,7 @@
 #include "packet.h"
 
 #include <stdio.h>
+#include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -49,6 +50,106 @@ int run_client(const ProgramArgs *args)
         return EXIT_FAILURE;
     }
 
+    // input handling
+    FILE *input = stdin;
+
+    if (args->input_path != NULL && strcmp(args->input_path, "-") != 0) {
+        input = fopen(args->input_path, "rb");
+        if (input == NULL) {
+            perror("fopen");
+            close(socket_fd);
+            return EXIT_FAILURE;
+        }
+    }
+
+    uint8_t data[MAX_DATA_SIZE];
+    uint32_t segment_id = 0;
+    size_t bytes_read;
+
+    // send input in chunks as DATA segments
+    while ((bytes_read = fread(data, 1, sizeof(data), input)) > 0) {
+
+        Packet data_packet;
+        if (!packet_init(&data_packet, PKT_DATA, 12345, segment_id, 0, data, (uint16_t)bytes_read, 0)) {
+            if (input != stdin) {
+                fclose(input);
+            }
+
+            close(socket_fd);
+            return EXIT_FAILURE;
+        }
+
+
+        if (!send_packet(socket_fd, &data_packet, (struct sockaddr *)&server_addr, server_len)) {
+            if (input != stdin) {
+                fclose(input);
+            }
+            close(socket_fd);
+            return EXIT_FAILURE;
+        }
+
+        fprintf(stderr, " Sent DATA segment %u (%zu bytes)\n", segment_id, bytes_read);
+
+        segment_id++;
+    }
+
+    if (ferror(input)) {
+        perror("fread");
+        if (input != stdin) {
+            fclose(input);
+        }
+        close(socket_fd);
+        return EXIT_FAILURE;
+    }
+
+    // END SECTION
+    Packet end_packet;
+
+    if (!packet_init(&end_packet, PKT_END, 12345, segment_id, 0, NULL, 0, 0)) {
+        if (input != stdin) {
+            fclose(input);
+        }
+        close(socket_fd);
+        return EXIT_FAILURE;
+    }
+
+    if (!send_packet(socket_fd, &end_packet, (struct sockaddr *)&server_addr, server_len)) {
+        if (input != stdin) {
+            fclose(input);
+        }
+        close(socket_fd);
+        return EXIT_FAILURE;
+    }
+
+    fprintf(stderr, "Sent END\n");
+
+    Packet end_response;
+    sender_len = sizeof(sender_addr);
+
+    if (!receive_packet(socket_fd, &end_response, &sender_addr, &sender_len)) {
+        if (input != stdin) {
+            fclose(input);
+        }
+        close(socket_fd);
+        return EXIT_FAILURE;
+    }
+
+    fprintf(stderr, "Received packet: %s\n", packet_type_to_string((PacketType)end_response.header.packet_type));
+
+    if (end_response.header.packet_type != PKT_END_CONFIRM) {
+        fprintf(stderr, "Error: expected END_CONFIRM\n");
+        if (input != stdin) {
+            fclose(input);
+        }
+        close(socket_fd);
+        return EXIT_FAILURE;
+    }
+
+    if (input != stdin) {
+        fclose(input);
+    }
+
     close(socket_fd);
     return EXIT_SUCCESS;
+
 }
