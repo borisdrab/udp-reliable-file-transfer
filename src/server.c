@@ -56,7 +56,20 @@ int run_server(const ProgramArgs *args) {
             if (data_packet.header.packet_type == PKT_DATA) {
                 fwrite(data_packet.data, 1, data_packet.header.data_length, stdout);
                 fflush(stdout);
+
+                //send DATA_CONFIRM for received data
+                Packet acknowledgement;
+                if (!packet_init(&acknowledgement, PKT_DATA_CONFIRM, data_packet.header.session_id, data_packet.header.segment_id, 0, NULL, 0, 0)) {
+                    close(socket_fd);
+                    return EXIT_FAILURE;
+                }
+
+                if (!send_packet(socket_fd, &acknowledgement, (struct sockaddr *)&sender_addr, sender_len)) {
+                    close(socket_fd);
+                    return EXIT_FAILURE;
+                }
             }
+
 
             if (data_packet.header.packet_type == PKT_END) {
                 fprintf(stderr, "Received END, sending END_CONFIRM\n");
@@ -76,7 +89,6 @@ int run_server(const ProgramArgs *args) {
             }
         }
     }
-
 
     close(socket_fd);
     return EXIT_SUCCESS;

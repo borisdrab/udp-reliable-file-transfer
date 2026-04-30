@@ -90,6 +90,31 @@ int run_client(const ProgramArgs *args)
 
         fprintf(stderr, " Sent DATA segment %u (%zu bytes)\n", segment_id, bytes_read);
 
+
+
+
+        Packet acknowledgement;
+        sender_len = sizeof(sender_addr);
+
+        if (!receive_packet(socket_fd, &acknowledgement, &sender_addr, &sender_len)) {
+            if (input != stdin) {
+                fclose(input);
+            }
+            close(socket_fd);
+            return EXIT_FAILURE;
+        }
+
+        if (acknowledgement.header.packet_type != PKT_DATA_CONFIRM || acknowledgement.header.segment_id != segment_id) {
+            fprintf(stderr, "Error: invalid DATA_CONFIRM\n");
+            if (input != stdin) {
+                fclose(input);
+            }
+            close(socket_fd);
+            return EXIT_FAILURE;
+        }
+
+        fprintf(stderr, "Received DATA_CONFIRM for segment %u\n", segment_id);
+
         segment_id++;
     }
 
