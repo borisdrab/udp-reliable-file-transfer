@@ -5,6 +5,29 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <poll.h>
+
+bool wait_for_packet(int socket_fd, int timeout_ns) {
+    struct pollfd poll_fd;
+
+    poll_fd.fd = socket_fd;
+    poll_fd.events = POLLIN;    // data enable to read 
+    poll_fd.revents = 0;    
+
+    int result = poll(&poll_fd, 1, timeout_ns);
+
+    if (result < 0) {
+        perror("poll");
+        return false;
+    }
+
+    if (result == 0) {
+        return false;
+    }
+
+    return (poll_fd.revents & POLLIN) != 0;
+}
+
 int create_server_socket(const char *bind_address, const char *port) {
     struct addrinfo address_config;
     struct addrinfo *result = NULL;

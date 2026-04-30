@@ -37,15 +37,40 @@ int run_client(const ProgramArgs *args)
     struct sockaddr_storage sender_addr;
     socklen_t sender_len = sizeof(sender_addr);
 
-    if (!receive_packet(socket_fd, &response, &sender_addr, &sender_len)) {
-        close(socket_fd);
-        return EXIT_FAILURE;
+    bool init_confirmed = false;
+    int init_retries = 0;
+    const int max_init_retries = 10;
+    const int init_timeout_ms = 200;
+
+    while (!init_confirmed && init_retries < max_init_retries) {
+        if (!wait_for_packet(socket_fd, init_timeout_ms)) {
+            init_retries++;
+
+            fprintf(stderr, "Timeout waiting for INIT_CONFIRM, retransmitting INIT\n");
+
+            if (!send_packet(socket_fd, &init_packet, (struct sockaddr *)&server_addr, server_len)) {
+                close(socket_fd);
+                return EXIT_FAILURE;
+            }
+
+            continue;
+        }
+
+        sender_len = sizeof(sender_addr);
+
+        if (!receive_packet(socket_fd, &response, &sender_addr, &sender_len)) {
+            continue;
+        }
+
+        fprintf(stderr, "Received packet: %s\n", packet_type_to_string((PacketType)response.header.packet_type));
+
+        if (response.header.packet_type == PKT_INIT_CONFIRM && response.header.session_id == init_packet.header.session_id) {
+            init_confirmed = true;
+        }
     }
 
-    fprintf(stderr, "Received packet: %s\n", packet_type_to_string((PacketType)response.header.packet_type));
-
-    if (response.header.packet_type != PKT_INIT_CONFIRM) {
-        fprintf(stderr, "Error: expected INIT_CONFIRM\n");
+    if (!init_confirmed) {
+        fprintf(stderr, "Error: INIT was not confirmed\n");
         close(socket_fd);
         return EXIT_FAILURE;
     }
@@ -93,28 +118,50 @@ int run_client(const ProgramArgs *args)
 
 
 
-        Packet acknowledgement;
-        sender_len = sizeof(sender_addr);
+        bool acknowledgement = false;
+        int retries = 0;
+        const int max_retries = 10;
+        const int retransmit_timeout_in_ms = 200;
 
-        if (!receive_packet(socket_fd, &acknowledgement, &sender_addr, &sender_len)) {
+        while (!acknowledgement && retries < max_retries) {
+            if (!wait_for_packet(socket_fd, retransmit_timeout_in_ms)) {
+                retries++;
+
+                fprintf(stderr, "Timeout waiting for DATA_CONFIRM, retransmitting segment %u\n", segment_id);
+
+                if (!send_packet(socket_fd, &data_packet, (struct sockaddr *)&server_addr, server_len)) {
+                    if (input != stdin) {
+                        fclose(input);
+                    }
+                    close(socket_fd);
+                    return EXIT_FAILURE;
+                }
+
+                continue;
+            }
+
+            Packet ack_packet;
+            sender_len = sizeof(sender_addr);
+
+            if (!receive_packet(socket_fd, &ack_packet, &sender_addr, &sender_len)) {
+                continue;
+            }
+
+            if (ack_packet.header.packet_type == PKT_DATA_CONFIRM && ack_packet.header.segment_id == segment_id) {
+                acknowledgement = true;
+                fprintf(stderr, "Received DATA_CONFIRM for segment %u\n", segment_id);
+            }
+        }
+
+        if (!acknowledgement) {
+            fprintf(stderr, "Error: segment %u was not acknowlegded\n", segment_id);
             if (input != stdin) {
                 fclose(input);
             }
+
             close(socket_fd);
             return EXIT_FAILURE;
         }
-
-        if (acknowledgement.header.packet_type != PKT_DATA_CONFIRM || acknowledgement.header.segment_id != segment_id) {
-            fprintf(stderr, "Error: invalid DATA_CONFIRM\n");
-            if (input != stdin) {
-                fclose(input);
-            }
-            close(socket_fd);
-            return EXIT_FAILURE;
-        }
-
-        fprintf(stderr, "Received DATA_CONFIRM for segment %u\n", segment_id);
-
         segment_id++;
     }
 
@@ -149,20 +196,43 @@ int run_client(const ProgramArgs *args)
     fprintf(stderr, "Sent END\n");
 
     Packet end_response;
-    sender_len = sizeof(sender_addr);
+    bool end_confirmed = false;
+    int end_retries = 0;
+    const int max_end_retries = 10;
+    const int end_timeout_ms = 200;
 
-    if (!receive_packet(socket_fd, &end_response, &sender_addr, &sender_len)) {
-        if (input != stdin) {
-            fclose(input);
+    while (!end_confirmed && end_retries < max_end_retries) {
+        if (!wait_for_packet(socket_fd, end_timeout_ms)) {
+            end_retries++;
+
+            fprintf(stderr, "Timeout waiting for END_CONFIRM, retransmitting END\n");
+
+            if (!send_packet(socket_fd, &end_packet, (struct sockaddr *)&server_addr, server_len)) {
+                if (input != stdin){
+                    fclose(input);
+                }
+                close(socket_fd);
+                return EXIT_FAILURE;
+            }
+
+            continue;
         }
-        close(socket_fd);
-        return EXIT_FAILURE;
+
+        sender_len = sizeof(sender_addr);
+
+        if (!receive_packet(socket_fd, &end_response, &sender_addr, &sender_len)) {
+            continue;
+        }
+
+        fprintf(stderr, "Received packet: %s\n", packet_type_to_string((PacketType)end_response.header.packet_type));
+
+        if (end_response.header.packet_type == PKT_END_CONFIRM && end_response.header.session_id == end_packet.header.session_id) {
+            end_confirmed = true;
+        }
     }
 
-    fprintf(stderr, "Received packet: %s\n", packet_type_to_string((PacketType)end_response.header.packet_type));
-
-    if (end_response.header.packet_type != PKT_END_CONFIRM) {
-        fprintf(stderr, "Error: expected END_CONFIRM\n");
+    if (!end_confirmed) {
+        fprintf(stderr, "Error: END was not confirmed\n");
         if (input != stdin) {
             fclose(input);
         }
@@ -176,5 +246,5 @@ int run_client(const ProgramArgs *args)
 
     close(socket_fd);
     return EXIT_SUCCESS;
-
+    
 }

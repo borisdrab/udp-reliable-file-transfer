@@ -15,4 +15,6 @@ bool send_packet(int socket_fd, const Packet *packet, const struct sockaddr *add
 
 bool receive_packet(int socket_fd, Packet *packet, struct sockaddr_storage *sender_addr, socklen_t *sender_addr_len);
 
+bool wait_for_packet(int socket_fd, int timeout_ms);
+
 #endif
