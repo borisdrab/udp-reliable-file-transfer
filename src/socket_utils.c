@@ -144,7 +144,7 @@ bool receive_packet(int socket_fd, Packet *packet, struct sockaddr_storage *send
     }
 
     if (!packet_decode(buffer, (size_t)received_bytes, packet)) {
-        fprintf(stderr, "Failed to decode packet\n");
+        fprintf(stderr, "Corrupted packet ignored\n");
         return false;
     }
 

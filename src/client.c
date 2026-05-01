@@ -89,7 +89,6 @@ int run_client(const ProgramArgs *args)
     }
 
     uint8_t data[MAX_DATA_SIZE];
-    uint32_t segment_id = 0;
     size_t bytes_read;
 
     SlidingWindow window;
@@ -178,6 +177,7 @@ int run_client(const ProgramArgs *args)
         sender_len = sizeof(sender_addr);
 
         if (!receive_packet(socket_fd, &ack_packet, &sender_addr, &sender_len)) {
+            retries = 0;
             continue;
         }
 
@@ -188,7 +188,7 @@ int run_client(const ProgramArgs *args)
             fprintf(stderr, "Received DATA_CONFIRM for segment %u\n", ack_packet.header.segment_id);
         }
     }
-     
+
     if (ferror(input)) {
         perror("fread");
         if (input != stdin) {
@@ -201,7 +201,7 @@ int run_client(const ProgramArgs *args)
     // END SECTION
     Packet end_packet;
 
-    if (!packet_init(&end_packet, PKT_END, 12345, segment_id, 0, NULL, 0, 0)) {
+    if (!packet_init(&end_packet, PKT_END, 12345, window.next_segment_to_send_id, 0, NULL, 0, 0)) {
         if (input != stdin) {
             fclose(input);
         }

@@ -1,11 +1,13 @@
 #include "server.h"
 #include "socket_utils.h"
 #include "packet.h"
+#include <signal.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 
+extern volatile sig_atomic_t stop_requested;
 
 int run_server(const ProgramArgs *args) {
     int socket_fd = create_server_socket(args->host_or_address, args->port);
@@ -20,9 +22,25 @@ int run_server(const ProgramArgs *args) {
     struct sockaddr_storage sender_addr;
     socklen_t sender_len = sizeof(sender_addr);
 
-    if (!receive_packet(socket_fd, &packet, &sender_addr, &sender_len)) {
+    while (!stop_requested) {
+        sender_len = sizeof(sender_addr);
+
+        if (!wait_for_packet(socket_fd, 100)) {
+            continue;
+        }
+
+        if (!receive_packet(socket_fd, &packet, &sender_addr, &sender_len)) {
+            continue;
+        }
+
+        if (packet.header.packet_type == PKT_INIT) {
+            break;
+        }
+    }
+
+    if (stop_requested) {
         close(socket_fd);
-        return EXIT_FAILURE;
+        return EXIT_SUCCESS;
     }
 
     fprintf(stderr, "Received packet: %s\n", packet_type_to_string((PacketType)packet.header.packet_type));
@@ -42,15 +60,29 @@ int run_server(const ProgramArgs *args) {
             return EXIT_FAILURE;
         }
 
+        FILE *output = stdout;
+
+        if (args->output_path != NULL) {
+            output = fopen(args->output_path, "wb");
+            if (output == NULL) {
+                perror("fopen");
+                close(socket_fd);
+                return EXIT_FAILURE;
+            }
+        }
+
         uint32_t expected_segment_id = 0;
 
-        while (1) {
+        while (!stop_requested) {
             Packet data_packet;
             sender_len = sizeof(sender_addr);
 
+            if (!wait_for_packet(socket_fd, 100)) {
+                continue;
+            }
+
             if (!receive_packet(socket_fd, &data_packet, &sender_addr, &sender_len)) {
-                close(socket_fd);
-                return EXIT_FAILURE;
+                continue;
             }
 
             fprintf(stderr, "Received packet: %s\n", packet_type_to_string((PacketType)data_packet.header.packet_type));
@@ -60,8 +92,8 @@ int run_server(const ProgramArgs *args) {
 
                 if (received_id == expected_segment_id) {
                     // correct packet
-                    fwrite(data_packet.data, 1, data_packet.header.data_length, stdout);
-                    fflush(stdout);
+                    fwrite(data_packet.data, 1, data_packet.header.data_length, output);
+                    fflush(output);
 
                     expected_segment_id++;
 
@@ -116,8 +148,15 @@ int run_server(const ProgramArgs *args) {
                 break;
             }
         }
-    }
 
+        if (stop_requested) {
+            fprintf(stderr, "Server shutting down (SIGTERM)\n");
+        }
+
+        if (output != stdout) {
+            fclose(output);
+        }
+    }
     close(socket_fd);
     return EXIT_SUCCESS;
 }
