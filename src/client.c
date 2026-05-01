@@ -1,6 +1,7 @@
 #include "client.h"
 #include "socket_utils.h"
 #include "packet.h"
+#include "sliding_window.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -91,80 +92,103 @@ int run_client(const ProgramArgs *args)
     uint32_t segment_id = 0;
     size_t bytes_read;
 
-    // send input in chunks as DATA segments
-    while ((bytes_read = fread(data, 1, sizeof(data), input)) > 0) {
+    SlidingWindow window;
+    sliding_window_init(&window);
 
-        Packet data_packet;
-        if (!packet_init(&data_packet, PKT_DATA, 12345, segment_id, 0, data, (uint16_t)bytes_read, 0)) {
-            if (input != stdin) {
-                fclose(input);
+    bool input_finished = false;
+    const int retransmit_timeout_in_ms = 200;
+    const int max_retries = 10;
+    int retries = 0;
+
+    while (!input_finished || !sliding_window_is_empty(&window)) {
+
+        while (!input_finished && sliding_window_has_space(&window)) {
+            bytes_read = fread(data, 1, sizeof(data), input);
+
+            if (bytes_read == 0) {
+                input_finished = true;
+                break;
             }
 
-            close(socket_fd);
-            return EXIT_FAILURE;
-        }
-
-
-        if (!send_packet(socket_fd, &data_packet, (struct sockaddr *)&server_addr, server_len)) {
-            if (input != stdin) {
-                fclose(input);
-            }
-            close(socket_fd);
-            return EXIT_FAILURE;
-        }
-
-        fprintf(stderr, " Sent DATA segment %u (%zu bytes)\n", segment_id, bytes_read);
-
-
-
-
-        bool acknowledgement = false;
-        int retries = 0;
-        const int max_retries = 10;
-        const int retransmit_timeout_in_ms = 200;
-
-        while (!acknowledgement && retries < max_retries) {
-            if (!wait_for_packet(socket_fd, retransmit_timeout_in_ms)) {
-                retries++;
-
-                fprintf(stderr, "Timeout waiting for DATA_CONFIRM, retransmitting segment %u\n", segment_id);
-
-                if (!send_packet(socket_fd, &data_packet, (struct sockaddr *)&server_addr, server_len)) {
-                    if (input != stdin) {
-                        fclose(input);
-                    }
-                    close(socket_fd);
-                    return EXIT_FAILURE;
+            Packet data_packet;
+            if (!packet_init(&data_packet, PKT_DATA, 12345, window.next_segment_to_send_id, 0, data, (uint16_t)bytes_read, 0)) {
+                if (input != stdin) {
+                    fclose(input);
                 }
-
-                continue;
+                close(socket_fd);
+                return EXIT_FAILURE;
             }
 
-            Packet ack_packet;
-            sender_len = sizeof(sender_addr);
-
-            if (!receive_packet(socket_fd, &ack_packet, &sender_addr, &sender_len)) {
-                continue;
+            if (!send_packet(socket_fd, &data_packet, (struct sockaddr *)&server_addr, server_len)) {
+                if (input != stdin) {
+                    fclose(input);
+                }
+                close(socket_fd);
+                return EXIT_FAILURE;
             }
 
-            if (ack_packet.header.packet_type == PKT_DATA_CONFIRM && ack_packet.header.segment_id == segment_id) {
-                acknowledgement = true;
-                fprintf(stderr, "Received DATA_CONFIRM for segment %u\n", segment_id);
+            if (!sliding_window_add(&window, &data_packet)) {
+                if (input != stdin) {
+                    fclose(input);
+                }
+                close(socket_fd);
+                return EXIT_FAILURE;
             }
+
+            fprintf(stderr, "Sent DATA segment %u (%zu bytes)\n", data_packet.header.segment_id, bytes_read);
         }
 
-        if (!acknowledgement) {
-            fprintf(stderr, "Error: segment %u was not acknowlegded\n", segment_id);
-            if (input != stdin) {
-                fclose(input);
+        if (sliding_window_is_empty(&window)) {
+            continue;
+        }
+
+        if (!wait_for_packet(socket_fd, retransmit_timeout_in_ms)) {
+            retries++;
+
+            fprintf(stderr, "Timeout, retransmitting window\n");
+
+            for (uint32_t segment = window.first_unacked_segment_id; segment < window.next_segment_to_send_id; segment++) {
+                const Packet *packet_to_resend = sliding_window_get_packet(&window, segment);
+
+                if (packet_to_resend != NULL) {
+                    if (!send_packet(socket_fd, packet_to_resend, (struct sockaddr *)&server_addr, server_len)) {
+                        if (input != stdin) {
+                            fclose(input);
+                        }
+                        close(socket_fd);
+                        return EXIT_FAILURE;
+                    }
+                    fprintf(stderr, "Retransmitted segment %u\n", segment);
+                }
             }
 
-            close(socket_fd);
-            return EXIT_FAILURE;
+            if (retries >= max_retries) {
+                fprintf(stderr, "Error: transfer not acknowledged\n");
+                if (input != stdin) {
+                    fclose(input);
+                }
+                close(socket_fd);
+                return EXIT_FAILURE;
+            }
+
+            continue;
         }
-        segment_id++;
+
+        Packet ack_packet;
+        sender_len = sizeof(sender_addr);
+
+        if (!receive_packet(socket_fd, &ack_packet, &sender_addr, &sender_len)) {
+            continue;
+        }
+
+        if (ack_packet.header.packet_type == PKT_DATA_CONFIRM) {
+            sliding_window_confirm(&window, ack_packet.header.segment_id);
+            retries = 0;
+
+            fprintf(stderr, "Received DATA_CONFIRM for segment %u\n", ack_packet.header.segment_id);
+        }
     }
-
+     
     if (ferror(input)) {
         perror("fread");
         if (input != stdin) {

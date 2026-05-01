@@ -42,6 +42,8 @@ int run_server(const ProgramArgs *args) {
             return EXIT_FAILURE;
         }
 
+        uint32_t expected_segment_id = 0;
+
         while (1) {
             Packet data_packet;
             sender_len = sizeof(sender_addr);
@@ -54,20 +56,46 @@ int run_server(const ProgramArgs *args) {
             fprintf(stderr, "Received packet: %s\n", packet_type_to_string((PacketType)data_packet.header.packet_type));
 
             if (data_packet.header.packet_type == PKT_DATA) {
-                fwrite(data_packet.data, 1, data_packet.header.data_length, stdout);
-                fflush(stdout);
+                uint32_t received_id = data_packet.header.segment_id;
 
-                //send DATA_CONFIRM for received data
-                Packet acknowledgement;
-                if (!packet_init(&acknowledgement, PKT_DATA_CONFIRM, data_packet.header.session_id, data_packet.header.segment_id, 0, NULL, 0, 0)) {
-                    close(socket_fd);
-                    return EXIT_FAILURE;
+                if (received_id == expected_segment_id) {
+                    // correct packet
+                    fwrite(data_packet.data, 1, data_packet.header.data_length, stdout);
+                    fflush(stdout);
+
+                    expected_segment_id++;
+
+                    //send DATA_CONFIRM for received data
+                    Packet acknowledgement;
+                    if (!packet_init(&acknowledgement, PKT_DATA_CONFIRM, data_packet.header.session_id, data_packet.header.segment_id, 0, NULL, 0, 0)) {
+                        close(socket_fd);
+                        return EXIT_FAILURE;
+                    }
+
+                    if (!send_packet(socket_fd, &acknowledgement, (struct sockaddr *)&sender_addr, sender_len)) {
+                        close(socket_fd);
+                        return EXIT_FAILURE;
+                    }
+
+                } else {
+                    //out of order
+
+                    uint32_t last_correct = (expected_segment_id == 0) ? 0 : expected_segment_id - 1;
+
+                    Packet acknowledgement;
+                    if (!packet_init(&acknowledgement, PKT_DATA_CONFIRM, data_packet.header.session_id, last_correct, 0, NULL, 0, 0)) {
+                        close(socket_fd);
+                        return EXIT_FAILURE;
+                    }
+
+                    if (!send_packet(socket_fd, &acknowledgement, (struct sockaddr *)&sender_addr, sender_len)) {
+                        close(socket_fd);
+                        return EXIT_FAILURE;
+                    }
+
+                    fprintf(stderr, "Out-of-order segment %u, expected %u\n", received_id, expected_segment_id);
                 }
 
-                if (!send_packet(socket_fd, &acknowledgement, (struct sockaddr *)&sender_addr, sender_len)) {
-                    close(socket_fd);
-                    return EXIT_FAILURE;
-                }
             }
 
 
