@@ -8,6 +8,12 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+#include <time.h>
+
+static bool progress_timeout_expired(time_t last_progress, int timeout_seconds) {
+    return timeout_seconds > 0 && difftime(time(NULL), last_progress) >= timeout_seconds;
+}
+
 int run_client(const ProgramArgs *args)
 {
     int socket_fd;
@@ -38,14 +44,20 @@ int run_client(const ProgramArgs *args)
     struct sockaddr_storage sender_addr;
     socklen_t sender_len = sizeof(sender_addr);
 
-    bool init_confirmed = false;
-    int init_retries = 0;
-    const int max_init_retries = 10;
-    const int init_timeout_ms = 200;
+    const int progress_timeout_seconds = args->timeout_seconds;
+    time_t last_progress = time(NULL);
 
-    while (!init_confirmed && init_retries < max_init_retries) {
+    bool init_confirmed = false;
+ 
+    const int init_timeout_ms = 100;
+
+    while (!init_confirmed) {
+        if (progress_timeout_expired(last_progress, progress_timeout_seconds)) {
+            fprintf(stderr, "Error: no protocol progress during INIT\n");
+            close(socket_fd);
+            return EXIT_FAILURE;
+        }
         if (!wait_for_packet(socket_fd, init_timeout_ms)) {
-            init_retries++;
 
             fprintf(stderr, "Timeout waiting for INIT_CONFIRM, retransmitting INIT\n");
 
@@ -67,6 +79,7 @@ int run_client(const ProgramArgs *args)
 
         if (response.header.packet_type == PKT_INIT_CONFIRM && response.header.session_id == init_packet.header.session_id) {
             init_confirmed = true;
+            last_progress = time(NULL);
         }
     }
 
@@ -95,11 +108,19 @@ int run_client(const ProgramArgs *args)
     sliding_window_init(&window);
 
     bool input_finished = false;
-    const int retransmit_timeout_in_ms = 200;
-    const int max_retries = 10;
-    int retries = 0;
+
+    const int retransmit_timeout_in_ms = 100;
 
     while (!input_finished || !sliding_window_is_empty(&window)) {
+
+        if (progress_timeout_expired(last_progress, progress_timeout_seconds)) {
+            fprintf(stderr, "Error: no protocol progress during data transfer\n");
+            if (input != stdin) {
+                fclose(input);
+            }
+            close(socket_fd);
+            return EXIT_FAILURE;
+        }
 
         while (!input_finished && sliding_window_has_space(&window)) {
             bytes_read = fread(data, 1, sizeof(data), input);
@@ -126,6 +147,8 @@ int run_client(const ProgramArgs *args)
                 return EXIT_FAILURE;
             }
 
+            last_progress = time(NULL);
+
             if (!sliding_window_add(&window, &data_packet)) {
                 if (input != stdin) {
                     fclose(input);
@@ -142,7 +165,6 @@ int run_client(const ProgramArgs *args)
         }
 
         if (!wait_for_packet(socket_fd, retransmit_timeout_in_ms)) {
-            retries++;
 
             fprintf(stderr, "Timeout, retransmitting window\n");
 
@@ -153,21 +175,12 @@ int run_client(const ProgramArgs *args)
                     if (!send_packet(socket_fd, packet_to_resend, (struct sockaddr *)&server_addr, server_len)) {
                         if (input != stdin) {
                             fclose(input);
-                        }
+                         }
                         close(socket_fd);
                         return EXIT_FAILURE;
                     }
                     fprintf(stderr, "Retransmitted segment %u\n", segment);
                 }
-            }
-
-            if (retries >= max_retries) {
-                fprintf(stderr, "Error: transfer not acknowledged\n");
-                if (input != stdin) {
-                    fclose(input);
-                }
-                close(socket_fd);
-                return EXIT_FAILURE;
             }
 
             continue;
@@ -177,13 +190,13 @@ int run_client(const ProgramArgs *args)
         sender_len = sizeof(sender_addr);
 
         if (!receive_packet(socket_fd, &ack_packet, &sender_addr, &sender_len)) {
-            retries = 0;
             continue;
         }
 
-        if (ack_packet.header.packet_type == PKT_DATA_CONFIRM) {
+        if (ack_packet.header.packet_type == PKT_DATA_CONFIRM && ack_packet.header.session_id == init_packet.header.session_id) {
+
             sliding_window_confirm(&window, ack_packet.header.segment_id);
-            retries = 0;
+            last_progress = time(NULL);
 
             fprintf(stderr, "Received DATA_CONFIRM for segment %u\n", ack_packet.header.segment_id);
         }
@@ -217,17 +230,26 @@ int run_client(const ProgramArgs *args)
         return EXIT_FAILURE;
     }
 
+    last_progress = time(NULL);
+
     fprintf(stderr, "Sent END\n");
 
     Packet end_response;
     bool end_confirmed = false;
-    int end_retries = 0;
-    const int max_end_retries = 10;
-    const int end_timeout_ms = 200;
+ 
+    const int end_timeout_ms = 100;
 
-    while (!end_confirmed && end_retries < max_end_retries) {
+    while (!end_confirmed) {
+        if (progress_timeout_expired(last_progress, progress_timeout_seconds)) {
+            fprintf(stderr, "Error: no protocol progress during END\n");
+            if (input != stdin) {
+                fclose(input);
+            }
+            close(socket_fd);
+            return EXIT_FAILURE;
+        }
+        
         if (!wait_for_packet(socket_fd, end_timeout_ms)) {
-            end_retries++;
 
             fprintf(stderr, "Timeout waiting for END_CONFIRM, retransmitting END\n");
 
@@ -238,6 +260,8 @@ int run_client(const ProgramArgs *args)
                 close(socket_fd);
                 return EXIT_FAILURE;
             }
+
+            last_progress = time(NULL);
 
             continue;
         }
@@ -252,6 +276,7 @@ int run_client(const ProgramArgs *args)
 
         if (end_response.header.packet_type == PKT_END_CONFIRM && end_response.header.session_id == end_packet.header.session_id) {
             end_confirmed = true;
+            last_progress = time(NULL);
         }
     }
 

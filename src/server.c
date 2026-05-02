@@ -1,11 +1,17 @@
 #include "server.h"
 #include "socket_utils.h"
 #include "packet.h"
-#include <signal.h>
 
+#include <time.h>
+
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+
+static bool progress_timeout_expired(time_t last_progress, int timeout_seconds) {
+    return timeout_seconds > 0 && difftime(time(NULL), last_progress) >= timeout_seconds;
+}
 
 extern volatile sig_atomic_t stop_requested;
 
@@ -18,11 +24,21 @@ int run_server(const ProgramArgs *args) {
 
     fprintf(stderr, "Server listening on port %s\n", args->port);
 
+    const int progress_timeout_seconds = args->timeout_seconds;
+    time_t last_progress = time(NULL);
+
     Packet packet;
     struct sockaddr_storage sender_addr;
     socklen_t sender_len = sizeof(sender_addr);
 
     while (!stop_requested) {
+
+        if (progress_timeout_expired(last_progress, progress_timeout_seconds)) {
+            fprintf(stderr, "Error: no protocol progress before INIT\n");
+            close(socket_fd);
+            return EXIT_FAILURE;
+        }
+
         sender_len = sizeof(sender_addr);
 
         if (!wait_for_packet(socket_fd, 100)) {
@@ -34,7 +50,9 @@ int run_server(const ProgramArgs *args) {
         }
 
         if (packet.header.packet_type == PKT_INIT) {
+            last_progress = time(NULL);
             break;
+
         }
     }
 
@@ -74,6 +92,18 @@ int run_server(const ProgramArgs *args) {
         uint32_t expected_segment_id = 0;
 
         while (!stop_requested) {
+
+            if (progress_timeout_expired(last_progress, progress_timeout_seconds)) {
+                fprintf(stderr, "Error: no protocol progress during transfer\n");
+
+                if (output != stdout) {
+                    fclose(output);
+                }
+
+                close(socket_fd);
+                return EXIT_FAILURE;
+            }
+
             Packet data_packet;
             sender_len = sizeof(sender_addr);
 
@@ -87,7 +117,13 @@ int run_server(const ProgramArgs *args) {
 
             fprintf(stderr, "Received packet: %s\n", packet_type_to_string((PacketType)data_packet.header.packet_type));
 
+            if (data_packet.header.session_id != packet.header.session_id) {
+                continue;
+            }
+
             if (data_packet.header.packet_type == PKT_DATA) {
+                last_progress = time(NULL);
+
                 uint32_t received_id = data_packet.header.segment_id;
 
                 if (received_id == expected_segment_id) {
@@ -96,6 +132,8 @@ int run_server(const ProgramArgs *args) {
                     fflush(output);
 
                     expected_segment_id++;
+
+                    last_progress = time(NULL);
 
                     //send DATA_CONFIRM for received data
                     Packet acknowledgement;
@@ -132,6 +170,7 @@ int run_server(const ProgramArgs *args) {
 
 
             if (data_packet.header.packet_type == PKT_END) {
+                last_progress = time(NULL);
                 fprintf(stderr, "Received END, sending END_CONFIRM\n");
 
                 Packet response;
@@ -143,6 +182,31 @@ int run_server(const ProgramArgs *args) {
                 if (!send_packet(socket_fd, &response, (struct sockaddr *)&sender_addr, sender_len)) {
                     close(socket_fd);
                     return EXIT_FAILURE;
+                }
+
+                last_progress = time(NULL);
+                
+                double end_wait_until = difftime(time(NULL), (time_t)0) + 2.0;
+
+                 while (!stop_requested && difftime(time(NULL), (time_t)0) < end_wait_until) {
+                    Packet maybe_end;
+                    sender_len = sizeof(sender_addr);
+
+                    if (!wait_for_packet(socket_fd, 100)) {
+                        continue;
+                    }
+
+                    if (!receive_packet(socket_fd, &maybe_end, &sender_addr, &sender_len)) {
+                        continue;
+
+                    }   
+
+                    if (maybe_end.header.packet_type == PKT_END &&
+                        maybe_end.header.session_id == packet.header.session_id) {
+                        send_packet(socket_fd, &response, (struct sockaddr *)&sender_addr, sender_len);
+
+                    }
+
                 }
 
                 break;
