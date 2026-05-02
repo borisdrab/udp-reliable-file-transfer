@@ -188,7 +188,9 @@ bool packet_decode(const uint8_t *buffer, size_t buffer_len, Packet *out_packet)
         return false;
     }
 
-    if (buffer_len != PACKET_HEADER_SIZE + packet.header.data_length) {
+    size_t expected_len = (size_t)PACKET_HEADER_SIZE + (size_t)packet.header.data_length;
+
+    if (buffer_len != expected_len) {
         return false;
     }
 

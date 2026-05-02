@@ -109,7 +109,7 @@ int run_client(const ProgramArgs *args)
 
     bool input_finished = false;
 
-    const int retransmit_timeout_in_ms = 100;
+    const int retransmit_timeout_in_ms = 200;
 
     while (!input_finished || !sliding_window_is_empty(&window)) {
 
@@ -146,8 +146,6 @@ int run_client(const ProgramArgs *args)
                 close(socket_fd);
                 return EXIT_FAILURE;
             }
-
-            last_progress = time(NULL);
 
             if (!sliding_window_add(&window, &data_packet)) {
                 if (input != stdin) {
@@ -195,10 +193,16 @@ int run_client(const ProgramArgs *args)
 
         if (ack_packet.header.packet_type == PKT_DATA_CONFIRM && ack_packet.header.session_id == init_packet.header.session_id) {
 
-            sliding_window_confirm(&window, ack_packet.header.segment_id);
-            last_progress = time(NULL);
+            uint32_t ack_id = ack_packet.header.segment_id;
 
-            fprintf(stderr, "Received DATA_CONFIRM for segment %u\n", ack_packet.header.segment_id);
+            if (ack_id >= window.first_unacked_segment_id && ack_id < window.next_segment_to_send_id) {
+                sliding_window_confirm(&window, ack_id);
+                last_progress = time(NULL);
+
+                fprintf(stderr, "Received DATA_CONFIRM for segment %u\n", ack_id);
+            } else {
+                fprintf(stderr,"Ignored invalid ACK %u\n", ack_id);
+            }
         }
     }
 
@@ -260,8 +264,6 @@ int run_client(const ProgramArgs *args)
                 close(socket_fd);
                 return EXIT_FAILURE;
             }
-
-            last_progress = time(NULL);
 
             continue;
         }

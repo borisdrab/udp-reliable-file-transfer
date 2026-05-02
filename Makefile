@@ -1,5 +1,5 @@
 CC = gcc
-CFLAGS = -Wall -Wextra -std=c17 -O2 -Iinclude
+CFLAGS = -Wall -Wextra -std=c17 -O2 -D_POSIX_C_SOURCE=200112L -Iinclude
 
 SRC = src/main.c src/args.c src/client.c src/server.c src/packet.c src/socket_utils.c src/sliding_window.c
 OBJ = $(SRC:.c=.o)
