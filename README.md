@@ -179,6 +179,23 @@ Timeout applies to all protocol phases (INIT, DATA, END).
 
 ## Testing
 
+### Testing Methodology
+Tests were executed using a Bash test suite (`make test`) simulating:
+
+- normal transfers
+- packet loss
+- duplication
+- reordering
+
+Example: 
+Input: random binary file (5 MiB)
+Expected: identical output
+Result: verified using `cmp` -> identical output
+
+The environment included macOS and Linux VM
+
+---
+
 Run automated tests (Bash test suite):
 ```bash
 make test
@@ -205,7 +222,7 @@ Test coverage includes:
 ## Measured Behavior
 The implementation was tested on macOS (MacBook M2 Pro) and in the reference Linux virtual machine.
 
-All tests passed successfully in both environments (14 tests).
+All tests passed successfully in both environments.
 
 The protocol remained stable under packet loss, duplication, and reordering conditions.
 
