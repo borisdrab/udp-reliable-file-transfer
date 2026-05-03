@@ -6,8 +6,16 @@ OBJ = $(SRC:.c=.o)
 TARGET = ipk-rdt
 LOGIN ?= xdrabbo00
 
+SUBMISSION_FILES := \
+	src \
+	include \
+	tests \
+	Makefile \
+	README.md \
+	LICENSE \
+	CHANGELOG.md
 
-.PHONY: all clean test NixDevShellName
+.PHONY: all clean test pack NixDevShellName
 
 all: $(TARGET)
 
@@ -18,7 +26,7 @@ $(TARGET): $(OBJ)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -f $(OBJ) $(TARGET)
+	rm -f $(OBJ) $(TARGET) $(LOGIN).zip
 
 test: $(TARGET)
 	./tests/run_tests.sh
@@ -28,4 +36,4 @@ NixDevShellName:
 
 pack:
 	rm -f $(LOGIN).zip
-	zip -r $(LOGIN).zip . -x "src/*.o" "*.zip" ".git/*" ".DS_Store"
+	zip -r $(LOGIN).zip $(SUBMISSION_FILES) -x "src/*.o" "*.o" "*.zip" ".git/*" "*.DS_Store" "ipk-rdt"
