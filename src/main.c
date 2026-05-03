@@ -6,9 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-volatile sig_atomic_t stop_requested = 0;
+volatile sig_atomic_t stop_requested = 0;           // global flag set by signal handler
 
-static void handle_signal(int signal_number) {
+static void handle_signal(int signal_number) {      // handle termination signals
     (void)signal_number;
     stop_requested = 1;
 }
@@ -31,10 +31,10 @@ int main(int argc, char **argv) {
         print_help();
         return EXIT_SUCCESS;
     }
-    if (args.mode == MODE_CLIENT) {
+    if (args.mode == MODE_CLIENT) {                 // run client mode
         return run_client(&args);
     }
-    if (args.mode == MODE_SERVER) {
+    if (args.mode == MODE_SERVER) {                 // run server mode
         return run_server(&args);
     }
 

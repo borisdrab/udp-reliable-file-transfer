@@ -43,25 +43,13 @@ typedef struct {
 } Packet;
 
 
-bool packet_init(Packet *packet,
-                PacketType type,
-                uint32_t session_id,
-                uint32_t segment_id,
-                uint32_t confirmed_up_to,
-                const uint8_t *data,
-                uint16_t data_length,
-                uint16_t window_size);
+bool packet_init(Packet *packet, PacketType type, uint32_t session_id, uint32_t segment_id, uint32_t confirmed_up_to, const uint8_t *data, uint16_t data_length, uint16_t window_size);
 
-size_t packet_encode(const Packet *packet,
-                    uint8_t *out_buffer,
-                    size_t out_capacity);
+size_t packet_encode(const Packet *packet, uint8_t *out_buffer, size_t out_capacity);
 
-bool packet_decode(const uint8_t *buffer,
-                    size_t buffer_len,
-                    Packet *out_packet);
+bool packet_decode(const uint8_t *buffer, size_t buffer_len, Packet *out_packet);
 
 uint32_t packet_checksum(const uint8_t *buffer, size_t length);
 
-const char *packet_type_to_string(PacketType type);
 
 #endif

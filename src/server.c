@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+// check if no protocol progress happend for too long
 static bool progress_timeout_expired(time_t last_progress, int timeout_seconds) {
     return timeout_seconds > 0 && difftime(time(NULL), last_progress) >= timeout_seconds;
 }
@@ -16,13 +17,14 @@ static bool progress_timeout_expired(time_t last_progress, int timeout_seconds) 
 extern volatile sig_atomic_t stop_requested;
 
 int run_server(const ProgramArgs *args) {
+
+    // create UDP server socket
     int socket_fd = create_server_socket(args->host_or_address, args->port);
+
     if (socket_fd < 0) {
         fprintf(stderr, "Error: failed to create server socket\n");
         return EXIT_FAILURE;
     }
-
-    fprintf(stderr, "Server listening on port %s\n", args->port);
 
     const int progress_timeout_seconds = args->timeout_seconds;
     time_t last_progress = time(NULL);
@@ -31,6 +33,7 @@ int run_server(const ProgramArgs *args) {
     struct sockaddr_storage sender_addr;
     socklen_t sender_len = sizeof(sender_addr);
 
+    // wait for initial INIT packet
     while (!stop_requested) {
 
         if (progress_timeout_expired(last_progress, progress_timeout_seconds)) {
@@ -49,10 +52,10 @@ int run_server(const ProgramArgs *args) {
             continue;
         }
 
+        // INIT received, session can start
         if (packet.header.packet_type == PKT_INIT) {
             last_progress = time(NULL);
             break;
-
         }
     }
 
@@ -61,12 +64,9 @@ int run_server(const ProgramArgs *args) {
         return EXIT_SUCCESS;
     }
 
-    fprintf(stderr, "Received packet: %s\n", packet_type_to_string((PacketType)packet.header.packet_type));
-
     if (packet.header.packet_type == PKT_INIT) {
-        fprintf(stderr, "Received INIT, sending INIT_CONFIRM\n");
 
-        Packet response;
+        Packet response;        // send INIT_CONFIRM back to client
 
         if (!packet_init(&response, PKT_INIT_CONFIRM, packet.header.session_id, 0, 0, NULL, 0, 0)) {
             close(socket_fd);
@@ -78,6 +78,7 @@ int run_server(const ProgramArgs *args) {
             return EXIT_FAILURE;
         }
 
+        // output handling, file or stdin
         FILE *output = stdout;
 
         if (args->output_path != NULL) {
@@ -89,8 +90,9 @@ int run_server(const ProgramArgs *args) {
             }
         }
 
-        uint32_t expected_segment_id = 0;
+        uint32_t expected_segment_id = 0;       // next segment expected by server
 
+        // receive DATA packets until END or signal
         while (!stop_requested) {
 
             if (progress_timeout_expired(last_progress, progress_timeout_seconds)) {
@@ -115,12 +117,11 @@ int run_server(const ProgramArgs *args) {
                 continue;
             }
 
-            fprintf(stderr, "Received packet: %s\n", packet_type_to_string((PacketType)data_packet.header.packet_type));
-
             if (data_packet.header.session_id != packet.header.session_id) {
                 continue;
             }
 
+            // handle duplicated INIT after lost INIT_CONFIRM
             if (data_packet.header.packet_type == PKT_INIT) {
                 Packet init_confirm;
 
@@ -132,13 +133,12 @@ int run_server(const ProgramArgs *args) {
                         fclose(output);
 
                     }
+
                     close(socket_fd);
                     return EXIT_FAILURE;
-
                 }
 
-                send_packet(socket_fd, &init_confirm,(struct sockaddr *)&sender_addr, sender_len);
-
+                send_packet(socket_fd, &init_confirm, (struct sockaddr *)&sender_addr, sender_len);
                 continue;
 
             }
@@ -147,8 +147,8 @@ int run_server(const ProgramArgs *args) {
 
                 uint32_t received_id = data_packet.header.segment_id;
 
+                // correct in-order DATA packet
                 if (received_id == expected_segment_id) {
-                    // correct packet
 
                     fwrite(data_packet.data, 1, data_packet.header.data_length, output);
                     fflush(output);
@@ -163,8 +163,7 @@ int run_server(const ProgramArgs *args) {
                     send_packet(socket_fd, &acknowledgement, (struct sockaddr *)&sender_addr, sender_len);
 
                 } else {
-                    //out of order
-
+                    //out of order packet
                     if (expected_segment_id > 0) {
                         uint32_t last_correct = expected_segment_id - 1;
                         Packet acknowledgement;
@@ -172,15 +171,12 @@ int run_server(const ProgramArgs *args) {
                         packet_init(&acknowledgement, PKT_DATA_CONFIRM, data_packet.header.session_id, last_correct, 0, NULL, 0, 0);
                         send_packet(socket_fd, &acknowledgement, (struct sockaddr *)&sender_addr, sender_len);
                     }
-                    fprintf(stderr, "Out-of-order segment %u, expected %u\n", received_id, expected_segment_id);
                 }
-
             }
 
-
+            // END received, finish session
             if (data_packet.header.packet_type == PKT_END) {
                 last_progress = time(NULL);
-                fprintf(stderr, "Received END, sending END_CONFIRM\n");
 
                 Packet response;
                 if (!packet_init(&response, PKT_END_CONFIRM, data_packet.header.session_id, 0, 0, NULL, 0, 0)) {
@@ -194,8 +190,7 @@ int run_server(const ProgramArgs *args) {
                 }
 
                 last_progress = time(NULL);
-                
-                double end_wait_until = difftime(time(NULL), (time_t)0) + 2.0;
+                double end_wait_until = difftime(time(NULL), (time_t)0) + 2.0;      // wait shortly for duplicated END packets
 
                  while (!stop_requested && difftime(time(NULL), (time_t)0) < end_wait_until) {
                     Packet maybe_end;
@@ -207,23 +202,16 @@ int run_server(const ProgramArgs *args) {
 
                     if (!receive_packet(socket_fd, &maybe_end, &sender_addr, &sender_len)) {
                         continue;
-
                     }   
 
+                    // resend END_CONFIRM for duplicate END
                     if (maybe_end.header.packet_type == PKT_END &&
                         maybe_end.header.session_id == packet.header.session_id) {
                         send_packet(socket_fd, &response, (struct sockaddr *)&sender_addr, sender_len);
-
                     }
-
                 }
-
                 break;
             }
-        }
-
-        if (stop_requested) {
-            fprintf(stderr, "Server shutting down (SIGTERM)\n");
         }
 
         if (output != stdout) {

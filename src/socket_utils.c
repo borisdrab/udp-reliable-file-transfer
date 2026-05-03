@@ -7,14 +7,15 @@
 
 #include <poll.h>
 
-bool wait_for_packet(int socket_fd, int timeout_ns) {
+// wait until socket has data or timeout expires
+bool wait_for_packet(int socket_fd, int timeout_ms) {
     struct pollfd poll_fd;
 
     poll_fd.fd = socket_fd;
-    poll_fd.events = POLLIN;    // data enable to read 
+    poll_fd.events = POLLIN;    // wait for incoming data 
     poll_fd.revents = 0;    
 
-    int result = poll(&poll_fd, 1, timeout_ns);
+    int result = poll(&poll_fd, 1, timeout_ms);
 
     if (result < 0) {
         perror("poll");
@@ -28,6 +29,7 @@ bool wait_for_packet(int socket_fd, int timeout_ns) {
     return (poll_fd.revents & POLLIN) != 0;
 }
 
+// create UDP server socket and bind it to address/port
 int create_server_socket(const char *bind_address, const char *port) {
     struct addrinfo address_config;
     struct addrinfo *result = NULL;
@@ -35,8 +37,8 @@ int create_server_socket(const char *bind_address, const char *port) {
     int socket_fd = -1;
 
     memset(&address_config, 0, sizeof(address_config));
-    address_config.ai_family = AF_UNSPEC;
-    address_config.ai_socktype = SOCK_DGRAM;
+    address_config.ai_family = AF_UNSPEC;                   // allow IPv4 or IPv6
+    address_config.ai_socktype = SOCK_DGRAM;                // UDP socket
     address_config.ai_flags = AI_PASSIVE;
 
     int status = getaddrinfo(bind_address, port, &address_config, &result);
@@ -94,7 +96,7 @@ int create_client_socket(const char *host, const char *port, struct sockaddr_sto
         }
 
         if (item->ai_addrlen <= sizeof(struct sockaddr_storage)) {
-            memcpy(server_addr, item->ai_addr, item->ai_addrlen);
+            memcpy(server_addr, item->ai_addr, item->ai_addrlen);       // store resolved server address for sendto()
             *server_addr_len = item->ai_addrlen;
             break;
         }
@@ -107,20 +109,22 @@ int create_client_socket(const char *host, const char *port, struct sockaddr_sto
     return socket_fd;
 }
 
+// encode packet and send it as one UDP datagram
 bool send_packet(int socket_fd, const Packet *packet, const struct sockaddr *addr, socklen_t addr_len) {
     if (packet == NULL || addr == NULL) {
         return false;
     }
 
     uint8_t buffer[MAX_UDP_PAYLOAD];
-
     size_t packet_size = packet_encode(packet, buffer, sizeof(buffer));
+
     if (packet_size == 0) {
         return false;
     }
 
     ssize_t sent_bytes = sendto(socket_fd, buffer, packet_size, 0, addr, addr_len);
 
+    // verify the whole UDP giagram was sent
     if (sent_bytes < 0 || (size_t)sent_bytes != packet_size) {
         perror("sendto");
         return false;
@@ -129,13 +133,13 @@ bool send_packet(int socket_fd, const Packet *packet, const struct sockaddr *add
     return true;
 }
 
+// receive UDP datagram and decode it into packet
 bool receive_packet(int socket_fd, Packet *packet, struct sockaddr_storage *sender_addr, socklen_t *sender_addr_len) {
-    if (packet == NULL || sender_addr == NULL) {
+    if (packet == NULL || sender_addr == NULL || sender_addr_len == NULL) {
         return false;
     }
 
     uint8_t buffer[MAX_UDP_PAYLOAD];
-
     ssize_t received_bytes = recvfrom(socket_fd, buffer, sizeof(buffer), 0, (struct sockaddr *)sender_addr, sender_addr_len);
 
     if (received_bytes < 0) {
@@ -143,8 +147,8 @@ bool receive_packet(int socket_fd, Packet *packet, struct sockaddr_storage *send
         return false;
     }
 
+    // invalid checksum or malformed packet
     if (!packet_decode(buffer, (size_t)received_bytes, packet)) {
-        fprintf(stderr, "Corrupted packet ignored\n");
         return false;
     }
 

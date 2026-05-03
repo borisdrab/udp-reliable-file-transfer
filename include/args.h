@@ -23,6 +23,7 @@ typedef struct {
 } ProgramArgs;
 
 int parse_args(int argc, char **argv, ProgramArgs *args);
+
 void print_help(void);
 
 #endif
